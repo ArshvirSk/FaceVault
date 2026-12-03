@@ -2,7 +2,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Cookie, F
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List, Optional, Dict
 import os
 import tempfile
 import numpy as np
@@ -19,6 +19,9 @@ from detector import FaceDetector
 from database import Database
 from cluster import FaceClusterer
 from search import FaceSearch
+from video_processor import VideoProcessor
+from video_worker import VideoWorker
+from batch_processor import BatchVideoProcessor
 
 
 @asynccontextmanager
@@ -74,6 +77,10 @@ db = Database()
 detector = FaceDetector()
 clusterer = FaceClusterer()
 search_engine = FaceSearch()
+video_processor = VideoProcessor()
+video_worker = VideoWorker(db, detector)
+batch_processor = BatchVideoProcessor(db, detector, max_workers=2)
+video_worker = VideoWorker(db, detector)
 
 # Session storage is now persisted in SQLite (see database.py)
 
@@ -316,109 +323,153 @@ def check_auth():
 
 @app.post("/scan")
 async def scan_folder(request: ScanRequest, user_id: int = Depends(get_current_user)):
-    """Scan folder for images and process faces with progress streaming"""
-    async def generate_progress():
-        try:
-            # Create album with current user as admin
-            album_name = request.album_name or os.path.basename(
-                request.folder_path)
-            album_id = db.add_album(
-                album_name, request.folder_path, admin_user_id=user_id)
+    """Queue a folder scan job for background processing"""
+    try:
+        # Create album with current user as admin
+        album_name = request.album_name or os.path.basename(
+            request.folder_path)
+        album_id = db.add_album(
+            album_name, request.folder_path, admin_user_id=user_id)
 
-            # Scan folder
-            image_files = Scanner.scan_folder(request.folder_path)
-            total_images = len(image_files)
+        # Add user as album member
+        db.add_album_member(album_id, user_id)
 
-            yield f"data: {json.dumps({'stage': 'scanning', 'total': total_images, 'processed': 0, 'album_name': album_name})}\n\n"
+        # Queue the job for background processing
+        job_id = db.add_job(album_id, 'scan')
 
-            processed = 0
-            faces_detected = 0
+        return {
+            "success": True,
+            "album_id": album_id,
+            "album_name": album_name,
+            "job_id": job_id,
+            "message": "Scan job queued. Use the job_id to track progress."
+        }
 
-            # Process each image
-            for idx, image_path in enumerate(image_files):
-                file_hash = Scanner.compute_hash(image_path)
-                taken_at = _extract_exif_date(image_path)
-                photo_id = db.add_photo(
-                    image_path, file_hash, album_id, taken_at)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
-                # Detect faces
-                faces = detector.detect_faces(image_path)
 
-                for face in faces:
-                    db.add_face(
-                        photo_id=photo_id,
-                        bbox=face['bbox'],
-                        embedding=face['embedding'],
-                        confidence=face['confidence']
-                    )
-                    faces_detected += 1
+@app.get("/job/{job_id}")
+def get_job_status(job_id: int, user_id: int = Depends(get_current_user)):
+    """Get the status and progress of a processing job"""
+    job = db.get_job_status(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
 
-                processed += 1
+    # Verify user has access to the album
+    verify_album_access(job['album_id'], user_id)
 
-                # Send progress update
-                yield f"data: {json.dumps({'stage': 'processing', 'total': total_images, 'processed': processed, 'faces': faces_detected})}\n\n"
-                await asyncio.sleep(0)  # Allow other tasks to run
+    return job
 
-            # Cluster faces for this album only
-            yield f"data: {json.dumps({'stage': 'clustering', 'message': 'Grouping faces by person...'})}\n\n"
 
-            # Get embeddings only for faces in this album
-            conn = sqlite3.connect(db.db_path)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT f.face_id, f.embedding
-                FROM faces f
-                JOIN photos ph ON f.photo_id = ph.photo_id
-                WHERE ph.album_id = ? AND f.embedding IS NOT NULL
-            """, (album_id,))
-            rows = cursor.fetchall()
-            conn.close()
+@app.get("/album/{album_id}/jobs")
+def get_album_jobs(album_id: int, user_id: int = Depends(get_current_user)):
+    """Get all processing jobs for an album"""
+    verify_album_access(album_id, user_id)
+    jobs = db.get_album_jobs(album_id)
+    return {"jobs": jobs}
 
-            face_ids = [row[0] for row in rows]
-            embeddings = [np.frombuffer(row[1], dtype=np.float32)
-                          for row in rows]
-            persons_found = 0
 
-            if len(embeddings) > 0:
-                labels = clusterer.cluster_faces(embeddings)
+@app.post("/album/{album_id}/watch")
+def add_watch_folder(album_id: int, user_id: int = Depends(get_current_user)):
+    """Enable auto-watching for an album's folder"""
+    verify_album_admin(album_id, user_id)
 
-                # Create persons and assign faces
-                unique_labels = set(labels)
-                person_map = {}
+    album = db.get_album(album_id)
+    if not album:
+        raise HTTPException(status_code=404, detail="Album not found")
 
-                for label in unique_labels:
-                    if label == -1:  # Noise points - each gets own cluster
-                        continue
-                    person_id = db.add_person(
-                        cluster_id=int(label), album_id=album_id)
-                    person_map[label] = person_id
+    folder_path = album['folder_path']
 
-                # Handle noise points - each gets its own person
-                noise_cluster_id = max(unique_labels) + \
-                    1 if unique_labels else 0
-                for face_id, label in zip(face_ids, labels):
-                    if label == -1:
-                        person_id = db.add_person(cluster_id=int(
-                            noise_cluster_id), album_id=album_id)
-                        db.update_face_person(face_id, person_id)
-                        noise_cluster_id += 1
-                    else:
-                        db.update_face_person(face_id, person_map[label])
+    # Check if folder path exists
+    if not folder_path:
+        raise HTTPException(
+            status_code=400,
+            detail="This album doesn't have a folder path. Auto-watch only works for albums created from folders."
+        )
 
-                persons_found = len(set(labels))
+    if not os.path.exists(folder_path):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Folder path '{folder_path}' doesn't exist. Please check if the folder was moved or deleted."
+        )
 
-            # Rebuild search index with all faces
-            yield f"data: {json.dumps({'stage': 'indexing', 'message': 'Building search index...'})}\n\n"
-            all_embeddings, all_face_ids = db.get_all_embeddings()
-            search_engine.build_index(all_embeddings, all_face_ids)
+    watch_id = db.add_watch_folder(folder_path, album_id)
 
-            # Send completion
-            yield f"data: {json.dumps({'stage': 'complete', 'images_processed': processed, 'faces_detected': faces_detected, 'persons_found': persons_found, 'album_id': album_id, 'album_name': album_name})}\n\n"
+    return {
+        "success": True,
+        "watch_id": watch_id,
+        "message": "Folder watching enabled. New photos will be automatically processed."
+    }
 
-        except Exception as e:
-            yield f"data: {json.dumps({'stage': 'error', 'message': str(e)})}\n\n"
 
-    return StreamingResponse(generate_progress(), media_type="text/event-stream")
+@app.get("/watch-folders")
+def get_watch_folders(user_id: int = Depends(get_current_user)):
+    """Get all active watch folders for user's albums"""
+    folders = db.get_active_watch_folders()
+
+    # Filter to only folders user has access to
+    user_albums = db.get_user_albums(user_id)
+    user_album_ids = {a['album_id'] for a in user_albums}
+
+    filtered_folders = [f for f in folders if f['album_id'] in user_album_ids]
+
+    return {"watch_folders": filtered_folders}
+
+
+@app.delete("/watch-folder/{watch_id}")
+def deactivate_watch(watch_id: int, user_id: int = Depends(get_current_user)):
+    """Deactivate a watch folder"""
+    # Get watch folder to verify user has access
+    folders = db.get_active_watch_folders()
+    watch = next((f for f in folders if f['watch_id'] == watch_id), None)
+
+    if not watch:
+        raise HTTPException(status_code=404, detail="Watch folder not found")
+
+    verify_album_admin(watch['album_id'], user_id)
+
+    db.deactivate_watch_folder(watch_id)
+
+    return {"success": True, "message": "Watch folder deactivated"}
+
+
+class UpdateFolderPathRequest(BaseModel):
+    folder_path: str
+
+
+@app.post("/album/{album_id}/folder-path")
+def update_album_folder_path(album_id: int, request: UpdateFolderPathRequest, user_id: int = Depends(get_current_user)):
+    """Update an album's folder path"""
+    verify_album_admin(album_id, user_id)
+
+    album = db.get_album(album_id)
+    if not album:
+        raise HTTPException(status_code=404, detail="Album not found")
+
+    folder_path = request.folder_path.strip()
+
+    # Validate folder exists
+    if not os.path.exists(folder_path):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Folder path '{folder_path}' doesn't exist. Please provide a valid directory path."
+        )
+
+    # Disable any existing watch folders for this album
+    watch_folders = db.get_active_watch_folders()
+    for watch in watch_folders:
+        if watch['album_id'] == album_id:
+            db.deactivate_watch_folder(watch['watch_id'])
+
+    # Update the album's folder path
+    db.update_album_folder_path(album_id, folder_path)
+
+    return {
+        "success": True,
+        "folder_path": folder_path,
+        "message": "Album folder path updated successfully. Auto-watch has been disabled and can be re-enabled if needed."
+    }
 
 
 @app.get("/albums")
@@ -622,10 +673,10 @@ async def rescan_album(album_id: int, user_id: int = Depends(get_current_user)):
                     temp_search.build_index(ex_embeddings, ex_face_ids)
 
                     for new_fid, new_emb in zip(new_face_ids, new_embeddings):
-                        results = temp_search.search(new_emb, top_k=1)
-                        if results and results[0]['distance'] < 0.5:
+                        results = temp_search.search(new_emb, k=1)
+                        if results and results[0][1] < 0.5:
                             # Assign to nearest existing person
-                            matched_face_id = results[0]['face_id']
+                            matched_face_id = results[0][0]
                             matched_idx = ex_face_ids.index(matched_face_id)
                             db.update_face_person(
                                 new_fid, ex_person_ids[matched_idx])
@@ -779,9 +830,9 @@ async def upload_photos_to_album(
             temp_search.build_index(ex_embeddings, ex_face_ids)
 
             for fid, emb in zip(unassigned_ids, unassigned_embs):
-                results = temp_search.search(emb, top_k=1)
-                if results and results[0]['distance'] < 0.5:
-                    matched_idx = ex_face_ids.index(results[0]['face_id'])
+                results = temp_search.search(emb, k=1)
+                if results and results[0][1] < 0.5:
+                    matched_idx = ex_face_ids.index(results[0][0])
                     db.update_face_person(fid, ex_person_ids[matched_idx])
                 else:
                     new_pid = db.add_person(cluster_id=-1, album_id=album_id)
@@ -2310,6 +2361,714 @@ def delete_account(session_token: Optional[str] = Cookie(None),
     )
     response.delete_cookie(key="session_token")
     return response
+
+
+# ===== VIDEO ENDPOINTS =====
+
+@app.post("/album/{album_id}/scan-videos")
+def scan_videos_in_album(album_id: int, user_id: int = Depends(get_current_user)):
+    """Scan for video files in an album's folder and add them for processing"""
+    album = db.get_album(album_id)
+    if not album:
+        raise HTTPException(status_code=404, detail="Album not found")
+    
+    verify_album_access(album_id, user_id)
+    
+    if not album.get("folder_path"):
+        raise HTTPException(status_code=400, detail="Album has no folder path set")
+    
+    try:
+        video_files = Scanner.scan_folder_videos_only(album["folder_path"])
+        
+        if not video_files:
+            return {"status": "success", "message": "No video files found", "videos_found": 0}
+        
+        # Add videos to processing queue
+        new_videos = []
+        for video_path in video_files:
+            # Check if video already exists
+            import sqlite3
+            conn = sqlite3.connect(db.db_path)
+            cursor = conn.cursor()
+            cursor.execute("SELECT photo_id FROM photos WHERE file_path = ?", (video_path,))
+            if not cursor.fetchone():
+                # Add new video for processing
+                file_hash = Scanner.compute_hash(video_path)
+                photo_id = db.add_photo(video_path, file_hash, album_id, file_type='video')
+                new_videos.append(video_path)
+            conn.close()
+        
+        return {
+            "status": "success", 
+            "message": f"Found {len(video_files)} video files, {len(new_videos)} are new",
+            "videos_found": len(video_files),
+            "new_videos": len(new_videos)
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/album/{album_id}/process-videos")
+def process_videos_in_album(album_id: int, user_id: int = Depends(get_current_user)):
+    """Process all unprocessed videos in an album"""
+    verify_album_access(album_id, user_id)
+    
+    import sqlite3
+    
+    # Get unprocessed videos
+    conn = sqlite3.connect(db.db_path)
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT p.photo_id, p.file_path
+        FROM photos p
+        LEFT JOIN videos v ON p.photo_id = v.photo_id
+        WHERE p.album_id = ? AND p.file_type = 'video' 
+        AND (v.processing_status IS NULL OR v.processing_status = 'pending')
+    """, (album_id,))
+    
+    videos_to_process = cursor.fetchall()
+    conn.close()
+    
+    if not videos_to_process:
+        return {"status": "success", "message": "No videos to process", "processed": 0}
+    
+    # Create background job for video processing
+    job_id = db.add_job(album_id, 'process_videos', len(videos_to_process))
+    
+    def process_videos_job():
+        try:
+            db.update_job_status(job_id, 'running', message="Processing videos...")
+            
+            processed_count = 0
+            total_faces = 0
+            
+            for photo_id, video_path in videos_to_process:
+                try:
+                    if not os.path.exists(video_path):
+                        continue
+                        
+                    result = video_worker.process_video(video_path, album_id)
+                    
+                    if result['success']:
+                        processed_count += 1
+                        total_faces += result['faces_detected']
+                        
+                        # Update progress
+                        db.update_job_status(
+                            job_id, 
+                            'running', 
+                            processed_count, 
+                            len(videos_to_process),
+                            f"Processed {processed_count}/{len(videos_to_process)} videos, {total_faces} faces detected"
+                        )
+                    else:
+                        print(f"Failed to process video {video_path}: {result.get('error')}")
+                        
+                except Exception as e:
+                    print(f"Error processing video {video_path}: {e}")
+            
+            # Job completed
+            db.update_job_status(
+                job_id, 
+                'completed', 
+                processed_count, 
+                len(videos_to_process),
+                f"Completed: {processed_count} videos processed, {total_faces} total faces detected"
+            )
+            
+            # Rebuild search index with new video faces
+            if total_faces > 0:
+                try:
+                    embeddings, face_ids = db.get_all_embeddings()
+                    if embeddings:
+                        search_engine.build_index(embeddings, face_ids)
+                except Exception as e:
+                    print(f"Warning: Failed to rebuild search index: {e}")
+            
+        except Exception as e:
+            db.update_job_status(job_id, 'failed', error=str(e))
+    
+    # Start background processing
+    import threading
+    threading.Thread(target=process_videos_job, daemon=True).start()
+    
+    return {
+        "status": "success", 
+        "message": f"Started processing {len(videos_to_process)} videos",
+        "job_id": job_id,
+        "videos_to_process": len(videos_to_process)
+    }
+
+
+@app.get("/album/{album_id}/videos")
+def get_album_videos(album_id: int, limit: int = 20, user_id: int = Depends(get_current_user)):
+    """Get all videos in an album"""
+    verify_album_access(album_id, user_id)
+    
+    videos = db.get_album_videos(album_id, limit)
+    return {"videos": videos}
+
+
+@app.get("/video/{video_id}/info")
+def get_video_info_endpoint(video_id: int, user_id: int = Depends(get_current_user)):
+    """Get detailed video information"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    # Verify access through album
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    return video_info
+
+
+@app.get("/video/{video_id}/frames")
+def get_video_frames(video_id: int, user_id: int = Depends(get_current_user)):
+    """Get all frames for a video"""
+    # Verify video exists and user has access
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    frames = db.get_video_frames(video_id)
+    return {"frames": frames}
+
+
+@app.get("/video/{video_id}/timeline/{person_id}")
+def get_person_video_timeline(video_id: int, person_id: int, user_id: int = Depends(get_current_user)):
+    """Get timeline of when a person appears in a video"""
+    # Verify access
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    timeline = video_worker.get_person_video_timeline(person_id, video_id)
+    timestamps = db.get_video_timeline_by_person(video_id, person_id)
+    
+    return {
+        "person_id": person_id,
+        "video_id": video_id,
+        "timestamps": timestamps,
+        "segments": timeline
+    }
+
+
+@app.get("/video/{video_id}/thumbnail")
+def get_video_thumbnail(video_id: int, user_id: int = Depends(get_current_user)):
+    """Get video thumbnail"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    thumbnail_path = video_info.get('thumbnail_path')
+    if not thumbnail_path or not os.path.exists(thumbnail_path):
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    
+    return FileResponse(thumbnail_path, media_type="image/jpeg")
+
+
+@app.get("/video/{video_id}/stream")
+def stream_video(video_id: int, request: Request, user_id: int = Depends(get_current_user)):
+    """Stream video file with range support"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    video_path = video_info.get('file_path')
+    if not video_path or not os.path.exists(video_path):
+        raise HTTPException(status_code=404, detail="Video file not found")
+    
+    # Simple video streaming - for production, consider using nginx or specialized video server
+    return FileResponse(
+        video_path, 
+        media_type="video/mp4",
+        headers={
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "public, max-age=3600"
+        }
+    )
+
+
+@app.get("/person/{person_id}/videos")
+def get_person_videos(person_id: int, album_id: int = None, user_id: int = Depends(get_current_user)):
+    """Get all videos containing a specific person"""
+    # Verify person exists and user has access
+    import sqlite3
+    conn = sqlite3.connect(db.db_path)
+    cursor = conn.cursor()
+    
+    if album_id:
+        verify_album_access(album_id, user_id)
+        cursor.execute("SELECT album_id FROM persons WHERE person_id = ? AND album_id = ?", 
+                      (person_id, album_id))
+    else:
+        cursor.execute("SELECT album_id FROM persons WHERE person_id = ?", (person_id,))
+    
+    result = cursor.fetchone()
+    conn.close()
+    
+    if not result:
+        raise HTTPException(status_code=404, detail="Person not found")
+    
+    if not album_id:
+        album_id = result[0]
+        verify_album_access(album_id, user_id)
+    
+    videos = db.search_videos_by_person(person_id, album_id)
+    return {"videos": videos}
+
+
+@app.post("/video/{video_id}/reprocess")
+def reprocess_video(video_id: int, user_id: int = Depends(get_current_user)):
+    """Reprocess a video to detect faces again"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_admin(album_id, user_id)  # Admin only
+    
+    result = video_worker.reprocess_video_faces(video_id)
+    
+    if result['success']:
+        # Rebuild search index
+        try:
+            embeddings, face_ids = db.get_all_embeddings()
+            if embeddings:
+                search_engine.build_index(embeddings, face_ids)
+        except Exception:
+            pass
+        
+        return {"status": "success", "faces_detected": result['faces_detected']}
+    else:
+        raise HTTPException(status_code=500, detail=result['error'])
+
+
+# ===== ADVANCED VIDEO FEATURES =====
+
+@app.get("/videos/search")
+def search_videos(
+    q: str = "",
+    person_id: int = None,
+    album_id: int = None,
+    min_duration: int = None,
+    max_duration: int = None,
+    format: str = None,
+    date_from: str = None,
+    date_to: str = None,
+    quality_min: float = None,
+    has_faces: bool = None,
+    limit: int = 50,
+    user_id: int = Depends(get_current_user)
+):
+    """Advanced video search with multiple filters"""
+    import sqlite3
+    from datetime import datetime
+
+    # Build search query
+    conditions = []
+    params = []
+
+    if album_id:
+        verify_album_access(album_id, user_id)
+        conditions.append("p.album_id = ?")
+        params.append(album_id)
+    else:
+        # Get all accessible albums for user
+        accessible_albums = []
+        conn = sqlite3.connect(db.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT album_id FROM album_members WHERE user_id = ?
+            UNION
+            SELECT album_id FROM albums WHERE admin_user_id = ?
+        """, (user_id, user_id))
+        accessible_albums = [row[0] for row in cursor.fetchall()]
+        conn.close()
+        
+        if accessible_albums:
+            placeholders = ','.join(['?' for _ in accessible_albums])
+            conditions.append(f"p.album_id IN ({placeholders})")
+            params.extend(accessible_albums)
+        else:
+            return {"videos": [], "count": 0}
+
+    if q:
+        conditions.append("(p.file_path LIKE ? OR v.video_format LIKE ?)")
+        params.extend([f"%{q}%", f"%{q}%"])
+
+    if person_id:
+        conditions.append("""
+            EXISTS (
+                SELECT 1 FROM video_faces vf 
+                JOIN video_frames vfr ON vf.video_frame_id = vfr.frame_id 
+                JOIN faces f ON vf.bbox_x = f.bbox_x 
+                WHERE vfr.video_id = v.video_id AND f.person_id = ?
+            )
+        """)
+        params.append(person_id)
+
+    if min_duration:
+        conditions.append("v.duration_seconds >= ?")
+        params.append(min_duration)
+
+    if max_duration:
+        conditions.append("v.duration_seconds <= ?")
+        params.append(max_duration)
+
+    if format:
+        conditions.append("v.video_format = ?")
+        params.append(format.upper())
+
+    if date_from:
+        conditions.append("DATE(v.creation_time) >= ?")
+        params.append(date_from)
+
+    if date_to:
+        conditions.append("DATE(v.creation_time) <= ?")
+        params.append(date_to)
+
+    if quality_min:
+        conditions.append("COALESCE(v.quality_score, 0.5) >= ?")
+        params.append(quality_min)
+
+    if has_faces is not None:
+        if has_faces:
+            conditions.append("v.total_faces_detected > 0")
+        else:
+            conditions.append("(v.total_faces_detected = 0 OR v.total_faces_detected IS NULL)")
+
+    where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
+
+    query = f"""
+        SELECT 
+            v.video_id,
+            p.file_path,
+            v.duration_seconds,
+            v.thumbnail_path,
+            p.album_id,
+            a.name as album_name,
+            v.total_faces_detected,
+            v.processing_status,
+            v.creation_time,
+            p.file_size,
+            v.video_format,
+            v.width,
+            v.height,
+            COALESCE(v.quality_score, 0.5) as quality_score
+        FROM videos v
+        JOIN photos p ON v.photo_id = p.photo_id
+        JOIN albums a ON p.album_id = a.album_id
+        {where_clause}
+        ORDER BY v.creation_time DESC
+        LIMIT ?
+    """
+    params.append(limit)
+
+    conn = sqlite3.connect(db.db_path)
+    cursor = conn.cursor()
+    cursor.execute(query, params)
+    rows = cursor.fetchall()
+    conn.close()
+
+    videos = []
+    for row in rows:
+        video = {
+            'video_id': row[0],
+            'title': os.path.basename(row[1]),
+            'duration_seconds': row[2],
+            'thumbnail_path': row[3],
+            'file_path': row[1],
+            'album_id': row[4],
+            'album_name': row[5],
+            'total_faces_detected': row[6] or 0,
+            'processing_status': row[7] or 'pending',
+            'creation_time': row[8],
+            'file_size_bytes': row[9] or 0,
+            'video_format': row[10],
+            'width': row[11] or 0,
+            'height': row[12] or 0,
+            'quality_score': row[13]
+        }
+        videos.append(video)
+
+    return {"videos": videos, "count": len(videos)}
+
+
+@app.get("/video/{video_id}/quality")
+def get_video_quality_analysis(video_id: int, user_id: int = Depends(get_current_user)):
+    """Get detailed quality analysis for a video"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    # For now, return basic quality info - could be extended to fetch stored analysis
+    return {
+        'video_id': video_id,
+        'overall_score': video_info.get('quality_score', 0.5),
+        'quality_tier': _get_quality_tier(video_info.get('quality_score', 0.5)),
+        'technical_quality': {
+            'resolution': f"{video_info.get('width', 0)}x{video_info.get('height', 0)}",
+            'fps': video_info.get('fps', 0),
+            'bitrate_estimate': _estimate_bitrate(video_info),
+            'file_size_mb': round((video_info.get('file_size_bytes', 0) or 0) / (1024 * 1024), 2)
+        },
+        'recommendations': _get_quality_recommendations(video_info.get('quality_score', 0.5))
+    }
+
+
+@app.get("/video/{video_id}/scenes")  
+def get_video_scenes(video_id: int, user_id: int = Depends(get_current_user)):
+    """Get scene detection results for a video"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    # Placeholder - would fetch from stored scene analysis
+    # For now, return basic scene structure
+    duration = video_info.get('duration_seconds', 0)
+    
+    # Generate basic scenes (every 30 seconds for demo)
+    scenes = []
+    current_time = 0
+    scene_num = 1
+    
+    while current_time < duration:
+        scene_end = min(current_time + 30, duration)
+        scenes.append({
+            'scene_id': scene_num,
+            'start_time': current_time,
+            'end_time': scene_end,
+            'duration': scene_end - current_time,
+            'scene_type': 'auto',
+            'confidence': 0.8,
+            'summary': f"Scene {scene_num}",
+            'face_count': 0,  # Would be calculated from actual data
+            'keyframe_time': current_time + (scene_end - current_time) / 2
+        })
+        current_time = scene_end
+        scene_num += 1
+    
+    return {'scenes': scenes, 'total_scenes': len(scenes)}
+
+
+@app.get("/video/{video_id}/moments")
+def get_video_moments(video_id: int, user_id: int = Depends(get_current_user)):
+    """Get discovered moments in a video"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    # Placeholder - would fetch from stored moment discovery
+    # For now, return sample moments
+    moments = []
+    if video_info.get('total_faces_detected', 0) > 0:
+        duration = video_info.get('duration_seconds', 0)
+        
+        # Sample quality moment
+        if duration > 10:
+            moments.append({
+                'start_time': 5.0,
+                'end_time': 15.0,
+                'duration': 10.0,
+                'moment_type': 'quality',
+                'confidence': 0.85,
+                'quality_score': 0.9,
+                'description': 'High quality segment with clear faces',
+                'keyframe_time': 10.0,
+                'people_involved': [],
+                'tags': ['quality', 'clear']
+            })
+        
+        # Sample group moment if multiple faces
+        if video_info.get('total_faces_detected', 0) > 2:
+            moments.append({
+                'start_time': duration * 0.3,
+                'end_time': duration * 0.7,
+                'duration': duration * 0.4,
+                'moment_type': 'group',
+                'confidence': 0.75,
+                'quality_score': 0.8,
+                'description': 'Group interaction detected',
+                'keyframe_time': duration * 0.5,
+                'people_involved': [],
+                'tags': ['group', 'social']
+            })
+    
+    return {'moments': moments, 'total_moments': len(moments)}
+
+
+@app.get("/video/{video_id}/highlights")
+def get_video_highlights(video_id: int, target_duration: float = 30.0, 
+                        user_id: int = Depends(get_current_user)):
+    """Get automatically generated highlight reel for a video"""
+    video_info = db.get_video_info_by_id(video_id)
+    if not video_info:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    album_id = video_info.get('album_id')
+    if album_id:
+        verify_album_access(album_id, user_id)
+    
+    # Get moments and create highlight reel
+    moments_response = get_video_moments(video_id, user_id)
+    moments = moments_response.get('moments', [])
+    
+    # Simple highlight selection - take best moments up to target duration
+    highlights = []
+    total_duration = 0
+    
+    # Sort by confidence score
+    sorted_moments = sorted(moments, key=lambda x: x['confidence'], reverse=True)
+    
+    for moment in sorted_moments:
+        if total_duration + moment['duration'] <= target_duration:
+            highlights.append({
+                'start_time': moment['start_time'],
+                'end_time': moment['end_time'],
+                'duration': moment['duration'],
+                'moment_type': moment['moment_type'],
+                'description': moment['description'],
+                'confidence': moment['confidence']
+            })
+            total_duration += moment['duration']
+        
+        if total_duration >= target_duration * 0.9:  # 90% of target
+            break
+    
+    return {
+        'highlights': highlights,
+        'total_duration': total_duration,
+        'original_duration': video_info.get('duration_seconds', 0),
+        'compression_ratio': round(total_duration / max(video_info.get('duration_seconds', 1), 1) * 100, 1)
+    }
+
+
+# ===== BATCH PROCESSING ENDPOINTS =====
+
+@app.post("/batch/videos")
+def create_batch_video_job(
+    album_id: int,
+    video_paths: List[str],
+    settings: Optional[Dict] = None,
+    user_id: int = Depends(get_current_user)
+):
+    """Create a batch video processing job"""
+    verify_album_admin(album_id, user_id)  # Admin only for batch operations
+    
+    try:
+        job_id = batch_processor.create_batch_job(video_paths, album_id, settings or {})
+        return {
+            "status": "success",
+            "job_id": job_id,
+            "message": f"Created batch job with {len(video_paths)} videos"
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/batch/jobs/{job_id}")
+def get_batch_job_status(job_id: str, user_id: int = Depends(get_current_user)):
+    """Get status of a batch processing job"""
+    job_status = batch_processor.get_job_status(job_id)
+    if not job_status:
+        raise HTTPException(status_code=404, detail="Job not found")
+    
+    return job_status
+
+
+@app.get("/batch/jobs")
+def list_batch_jobs(user_id: int = Depends(get_current_user)):
+    """List all batch processing jobs"""
+    return {"jobs": batch_processor.get_all_jobs()}
+
+
+@app.post("/batch/jobs/{job_id}/cancel")
+def cancel_batch_job(job_id: str, user_id: int = Depends(get_current_user)):
+    """Cancel a batch processing job"""
+    success = batch_processor.cancel_job(job_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Job not found or cannot be cancelled")
+    
+    return {"status": "success", "message": "Job cancelled"}
+
+
+@app.get("/batch/stats")
+def get_batch_processing_stats(user_id: int = Depends(get_current_user)):
+    """Get overall batch processing statistics"""
+    return batch_processor.get_processing_statistics()
+
+
+# Helper functions for video features
+
+def _get_quality_tier(score: float) -> str:
+    """Get quality tier from score"""
+    if score >= 0.9:
+        return "Excellent"
+    elif score >= 0.75:
+        return "Good"
+    elif score >= 0.6:
+        return "Average"
+    elif score >= 0.4:
+        return "Poor"
+    else:
+        return "Very Poor"
+
+
+def _estimate_bitrate(video_info: dict) -> float:
+    """Estimate bitrate from video info"""
+    file_size = video_info.get('file_size_bytes', 0) or 0
+    duration = video_info.get('duration_seconds', 0) or 1
+    
+    if file_size > 0 and duration > 0:
+        return round((file_size * 8) / (duration * 1000), 2)  # kbps
+    return 0.0
+
+
+def _get_quality_recommendations(score: float) -> List[str]:
+    """Get quality improvement recommendations"""
+    if score >= 0.8:
+        return ["Video quality is good"]
+    elif score >= 0.6:
+        return ["Consider higher resolution for better quality"]
+    elif score >= 0.4:
+        return ["Video has quality issues", "Consider re-encoding at higher bitrate"]
+    else:
+        return ["Poor video quality", "Consider using original source", "Check for camera stability issues"]
 
 
 if __name__ == "__main__":

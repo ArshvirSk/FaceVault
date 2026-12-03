@@ -31,6 +31,13 @@ Everything happens **locally**. No accounts with third parties, no subscriptions
 
 ---
 
+## Status
+
+- **Implemented and verifiable from the code:** 81 FastAPI routes in `backend/main.py` covering auth, albums, scan jobs, watch folders, people clustering, search, video processing and the API served to the Next.js frontend; face detection/embedding via `insightface` 0.7.3 on `onnxruntime`, clustering via `hdbscan`, vector search via `faiss-cpu`, and a local SQLite database (`aiosqlite`).
+- **First run downloads models:** the insightface pack is fetched on first use, which is why setup notes a multi-minute install.
+- **No automated tests** are present in the repository, and there is no CI workflow.
+- All processing is local to the machine running the backend: photos are read from that machine's file system, and nothing is uploaded to a third party.
+
 ## 🖼️ Screenshots
 
 ### Page-wise tour
@@ -150,18 +157,43 @@ Pick the scenario that matches how you want to run FaceVault:
 No configuration needed. Start both servers and go:
 
 ```bash
-# Terminal 1 — backend
-cd backend && uvicorn main:app --reload
+# Terminal 1 — backend (all services)
+cd backend && python start.py
 
 # Terminal 2 — frontend
 cd frontend && npm run dev
 ```
+
+The backend launcher starts:
+- FastAPI server
+- Background worker (for async processing)
+- Folder watcher (for auto-scanning)
 
 | | URL |
 |---|---|
 | Web app | <http://localhost:3000> |
 | API | <http://localhost:8000> |
 | API docs | <http://localhost:8000/docs> |
+
+> **Note:** Press `Ctrl+C` in the backend terminal to stop all services at once.
+
+<details>
+<summary>Alternative: Start services individually</summary>
+
+```bash
+# Terminal 1 — API server
+cd backend && uvicorn main:app --reload
+
+# Terminal 2 — Background worker
+cd backend && python worker.py
+
+# Terminal 3 — Folder watcher (optional)
+cd backend && python watcher.py
+
+# Terminal 4 — Frontend
+cd frontend && npm run dev
+```
+</details>
 
 ---
 
@@ -193,7 +225,7 @@ NEXT_PUBLIC_API_URL=http://192.168.1.42:8000
 
 ```bash
 # Terminal 1 — backend
-cd backend && uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+cd backend && python start.py
 
 # Terminal 2 — frontend
 cd frontend && npm run dev

@@ -91,14 +91,87 @@ class Database:
             )
         """)
 
+        # Processing queue table for background jobs
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS processing_queue (
+                job_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                album_id INTEGER NOT NULL,
+                job_type TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                progress INTEGER DEFAULT 0,
+                total INTEGER DEFAULT 0,
+                message TEXT,
+                error TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                started_at DATETIME,
+                completed_at DATETIME,
+                FOREIGN KEY (album_id) REFERENCES albums(album_id) ON DELETE CASCADE
+            )
+        """)
+
+        # Watch folders table for auto-scanning
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS watch_folders (
+                watch_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                folder_path TEXT UNIQUE NOT NULL,
+                album_id INTEGER NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                last_scan DATETIME,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (album_id) REFERENCES albums(album_id) ON DELETE CASCADE
+            )
+        """)
+
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS photos (
                 photo_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 album_id INTEGER,
                 file_path TEXT UNIQUE NOT NULL,
                 file_hash TEXT,
+                file_type TEXT DEFAULT 'image',
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                exif_datetime DATETIME,
                 FOREIGN KEY (album_id) REFERENCES albums(album_id)
+            )
+        """)
+
+        # Videos table for video-specific metadata
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS videos (
+                video_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                photo_id INTEGER UNIQUE,
+                duration_seconds REAL,
+                fps REAL,
+                width INTEGER,
+                height INTEGER,
+                frame_count INTEGER,
+                file_size_bytes INTEGER,
+                video_format TEXT,
+                video_codec TEXT,
+                thumbnail_path TEXT,
+                creation_time DATETIME,
+                processing_status TEXT DEFAULT 'pending',
+                frames_extracted INTEGER DEFAULT 0,
+                total_faces_detected INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                processed_at DATETIME,
+                FOREIGN KEY (photo_id) REFERENCES photos(photo_id) ON DELETE CASCADE
+            )
+        """)
+
+        # Video frames table for extracted frames
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS video_frames (
+                frame_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_id INTEGER,
+                frame_path TEXT,
+                timestamp_seconds REAL,
+                frame_number INTEGER,
+                face_count INTEGER DEFAULT 0,
+                is_keyframe INTEGER DEFAULT 0,
+                quality_score REAL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (video_id) REFERENCES videos(video_id) ON DELETE CASCADE
             )
         """)
 
@@ -118,6 +191,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS faces (
                 face_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 photo_id INTEGER,
+                video_frame_id INTEGER,
                 person_id INTEGER,
                 bbox_x INTEGER,
                 bbox_y INTEGER,
@@ -125,7 +199,9 @@ class Database:
                 bbox_h INTEGER,
                 embedding BLOB,
                 confidence REAL,
+                timestamp_seconds REAL,
                 FOREIGN KEY (photo_id) REFERENCES photos(photo_id),
+                FOREIGN KEY (video_frame_id) REFERENCES video_frames(frame_id) ON DELETE CASCADE,
                 FOREIGN KEY (person_id) REFERENCES persons(person_id)
             )
         """)
@@ -177,6 +253,20 @@ class Database:
             cursor.execute("ALTER TABLE photos ADD COLUMN taken_at DATETIME")
             print("✓ Migrated photos table: added taken_at column")
 
+        # Migration: Add exif_datetime column if it doesn't exist
+        try:
+            cursor.execute("SELECT exif_datetime FROM photos LIMIT 1")
+        except sqlite3.OperationalError:
+            cursor.execute("ALTER TABLE photos ADD COLUMN exif_datetime DATETIME")
+            print("✓ Migrated photos table: added exif_datetime column")
+
+        # Migration: Add file_type column if it doesn't exist
+        try:
+            cursor.execute("SELECT file_type FROM photos LIMIT 1")
+        except sqlite3.OperationalError:
+            cursor.execute("ALTER TABLE photos ADD COLUMN file_type TEXT DEFAULT 'image'")
+            print("✓ Migrated photos table: added file_type column")
+
         conn.commit()
         conn.close()
 
@@ -214,11 +304,44 @@ class Database:
         conn.close()
         return albums
 
-    def add_photo(self, file_path: str, file_hash: str, album_id: Optional[int] = None, taken_at: Optional[str] = None) -> int:
+    def get_album(self, album_id: int) -> Optional[dict]:
+        """Get a single album by ID"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        cursor.execute("INSERT OR IGNORE INTO photos (file_path, file_hash, album_id, taken_at) VALUES (?, ?, ?, ?)",
-                       (file_path, file_hash, album_id, taken_at))
+        cursor.execute("""
+            SELECT album_id, name, folder_path, created_at, admin_user_id, privacy_mode
+            FROM albums
+            WHERE album_id = ?
+        """, (album_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "album_id": row[0],
+            "name": row[1],
+            "folder_path": row[2],
+            "created_at": row[3],
+            "admin_user_id": row[4],
+            "privacy_mode": row[5]
+        }
+
+    def update_album_folder_path(self, album_id: int, folder_path: str):
+        """Update an album's folder path"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE albums SET folder_path = ? WHERE album_id = ?
+        """, (folder_path, album_id))
+        conn.commit()
+        conn.close()
+
+    def add_photo(self, file_path: str, file_hash: str, album_id: Optional[int] = None, 
+                  taken_at: Optional[str] = None, file_type: str = 'image') -> int:
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("INSERT OR IGNORE INTO photos (file_path, file_hash, album_id, exif_datetime, file_type) VALUES (?, ?, ?, ?, ?)",
+                       (file_path, file_hash, album_id, taken_at, file_type))
         photo_id = cursor.lastrowid
         if photo_id == 0:
             cursor.execute(
@@ -341,6 +464,23 @@ class Database:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT face_id, embedding FROM faces WHERE embedding IS NOT NULL")
+        rows = cursor.fetchall()
+        conn.close()
+
+        face_ids = [row[0] for row in rows]
+        embeddings = [np.frombuffer(row[1], dtype=np.float32) for row in rows]
+        return embeddings, face_ids
+
+    def get_embeddings_for_album(self, album_id: int) -> Tuple[List[np.ndarray], List[int]]:
+        """Get all face embeddings for a specific album"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT f.face_id, f.embedding
+            FROM faces f
+            JOIN photos ph ON f.photo_id = ph.photo_id
+            WHERE ph.album_id = ? AND f.embedding IS NOT NULL
+        """, (album_id,))
         rows = cursor.fetchall()
         conn.close()
 
@@ -812,3 +952,457 @@ class Database:
         conn.commit()
         conn.close()
         return deleted
+
+    # ===== Processing Queue Methods =====
+
+    def add_job(self, album_id: int, job_type: str, total: int = 0) -> int:
+        """Add a new processing job to the queue"""
+        from datetime import datetime
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO processing_queue (album_id, job_type, total, created_at)
+            VALUES (?, ?, ?, ?)
+        """, (album_id, job_type, total, datetime.now().isoformat()))
+        job_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return job_id
+
+    def get_next_pending_job(self) -> Optional[dict]:
+        """Get the next pending job from the queue"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT job_id, album_id, job_type, total
+            FROM processing_queue
+            WHERE status = 'pending'
+            ORDER BY created_at ASC
+            LIMIT 1
+        """)
+        row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "job_id": row[0],
+            "album_id": row[1],
+            "job_type": row[2],
+            "total": row[3]
+        }
+
+    def update_job_status(self, job_id: int, status: str, progress: int = 0,
+                          message: str = None, error: str = None):
+        """Update job status and progress"""
+        from datetime import datetime
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+
+        updates = ["status = ?", "progress = ?"]
+        params = [status, progress]
+
+        if status == 'processing' and message is None:
+            updates.append("started_at = ?")
+            params.append(datetime.now().isoformat())
+
+        if status in ['completed', 'failed']:
+            updates.append("completed_at = ?")
+            params.append(datetime.now().isoformat())
+
+        if message is not None:
+            updates.append("message = ?")
+            params.append(message)
+
+        if error is not None:
+            updates.append("error = ?")
+            params.append(error)
+
+        params.append(job_id)
+
+        query = f"UPDATE processing_queue SET {', '.join(updates)} WHERE job_id = ?"
+        cursor.execute(query, tuple(params))
+        conn.commit()
+        conn.close()
+
+    def get_job_status(self, job_id: int) -> Optional[dict]:
+        """Get current job status and progress"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT job_id, album_id, job_type, status, progress, total,
+                   message, error, created_at, started_at, completed_at
+            FROM processing_queue
+            WHERE job_id = ?
+        """, (job_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "job_id": row[0],
+            "album_id": row[1],
+            "job_type": row[2],
+            "status": row[3],
+            "progress": row[4],
+            "total": row[5],
+            "message": row[6],
+            "error": row[7],
+            "created_at": row[8],
+            "started_at": row[9],
+            "completed_at": row[10]
+        }
+
+    def get_album_jobs(self, album_id: int) -> List[dict]:
+        """Get all jobs for an album"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT job_id, job_type, status, progress, total, message, created_at
+            FROM processing_queue
+            WHERE album_id = ?
+            ORDER BY created_at DESC
+        """, (album_id,))
+        jobs = []
+        for row in cursor.fetchall():
+            jobs.append({
+                "job_id": row[0],
+                "job_type": row[1],
+                "status": row[2],
+                "progress": row[3],
+                "total": row[4],
+                "message": row[5],
+                "created_at": row[6]
+            })
+        conn.close()
+        return jobs
+
+    # ===== Watch Folder Methods =====
+
+    def add_watch_folder(self, folder_path: str, album_id: int) -> int:
+        """Add a folder to watch for new photos"""
+        from datetime import datetime
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT OR REPLACE INTO watch_folders (folder_path, album_id, created_at)
+            VALUES (?, ?, ?)
+        """, (folder_path, album_id, datetime.now().isoformat()))
+        watch_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return watch_id
+
+    def get_active_watch_folders(self) -> List[dict]:
+        """Get all active watch folders"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT watch_id, folder_path, album_id, last_scan
+            FROM watch_folders
+            WHERE is_active = 1
+        """)
+        folders = []
+        for row in cursor.fetchall():
+            folders.append({
+                "watch_id": row[0],
+                "folder_path": row[1],
+                "album_id": row[2],
+                "last_scan": row[3]
+            })
+        conn.close()
+        return folders
+
+    def update_watch_folder_scan_time(self, watch_id: int):
+        """Update the last scan time for a watch folder"""
+        from datetime import datetime
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE watch_folders SET last_scan = ? WHERE watch_id = ?
+        """, (datetime.now().isoformat(), watch_id))
+        conn.commit()
+        conn.close()
+
+    def deactivate_watch_folder(self, watch_id: int):
+        """Deactivate a watch folder"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE watch_folders SET is_active = 0 WHERE watch_id = ?
+        """, (watch_id,))
+        conn.commit()
+        conn.close()
+
+    # ===== Video Methods =====
+
+    def add_video(self, photo_id: int, duration: float, fps: float, width: int, height: int,
+                  frame_count: int, file_size: int, video_format: str, codec: str,
+                  thumbnail_path: str = None, creation_time: str = None) -> int:
+        """Add video metadata"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT OR REPLACE INTO videos (
+                photo_id, duration_seconds, fps, width, height, frame_count,
+                file_size_bytes, video_format, video_codec, thumbnail_path, creation_time
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (photo_id, duration, fps, width, height, frame_count, file_size, 
+              video_format, codec, thumbnail_path, creation_time))
+        video_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return video_id
+
+    def add_video_frame(self, video_id: int, frame_path: str, timestamp: float,
+                       frame_number: int, face_count: int = 0, is_keyframe: bool = False,
+                       quality_score: float = None) -> int:
+        """Add extracted video frame"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO video_frames (
+                video_id, frame_path, timestamp_seconds, frame_number,
+                face_count, is_keyframe, quality_score
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (video_id, frame_path, timestamp, frame_number, face_count,
+              1 if is_keyframe else 0, quality_score))
+        frame_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return frame_id
+
+    def add_video_face(self, video_frame_id: int, bbox: Tuple[int, int, int, int],
+                      embedding: np.ndarray, confidence: float, timestamp: float,
+                      person_id: Optional[int] = None) -> int:
+        """Add face detected in video frame"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        embedding_blob = embedding.tobytes()
+        cursor.execute("""
+            INSERT INTO faces (video_frame_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, 
+                             embedding, confidence, timestamp_seconds)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (video_frame_id, person_id, bbox[0], bbox[1], bbox[2], bbox[3], 
+              embedding_blob, confidence, timestamp))
+        face_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return face_id
+
+    def get_video_info(self, photo_id: int) -> Optional[dict]:
+        """Get video metadata"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT v.video_id, v.duration_seconds, v.fps, v.width, v.height,
+                   v.frame_count, v.file_size_bytes, v.video_format, v.video_codec,
+                   v.thumbnail_path, v.creation_time, v.processing_status,
+                   v.frames_extracted, v.total_faces_detected, p.file_path
+            FROM videos v
+            JOIN photos p ON v.photo_id = p.photo_id
+            WHERE v.photo_id = ?
+        """, (photo_id,))
+        row = cursor.fetchone()
+        conn.close()
+        
+        if not row:
+            return None
+            
+        return {
+            'video_id': row[0],
+            'duration_seconds': row[1],
+            'fps': row[2],
+            'width': row[3],
+            'height': row[4],
+            'frame_count': row[5],
+            'file_size_bytes': row[6],
+            'video_format': row[7],
+            'video_codec': row[8],
+            'thumbnail_path': row[9],
+            'creation_time': row[10],
+            'processing_status': row[11],
+            'frames_extracted': row[12],
+            'total_faces_detected': row[13],
+            'file_path': row[14]
+        }
+
+    def get_video_frames(self, video_id: int) -> List[dict]:
+        """Get all frames for a video"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT frame_id, frame_path, timestamp_seconds, frame_number,
+                   face_count, is_keyframe, quality_score
+            FROM video_frames
+            WHERE video_id = ?
+            ORDER BY timestamp_seconds
+        """, (video_id,))
+        
+        frames = []
+        for row in cursor.fetchall():
+            frames.append({
+                'frame_id': row[0],
+                'frame_path': row[1],
+                'timestamp_seconds': row[2],
+                'frame_number': row[3],
+                'face_count': row[4],
+                'is_keyframe': bool(row[5]),
+                'quality_score': row[6]
+            })
+        conn.close()
+        return frames
+
+    def get_video_timeline_by_person(self, video_id: int, person_id: int) -> List[float]:
+        """Get timestamps where a specific person appears in video"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT DISTINCT f.timestamp_seconds
+            FROM faces f
+            JOIN video_frames vf ON f.video_frame_id = vf.frame_id
+            WHERE vf.video_id = ? AND f.person_id = ?
+            ORDER BY f.timestamp_seconds
+        """, (video_id, person_id))
+        
+        timestamps = [row[0] for row in cursor.fetchall()]
+        conn.close()
+        return timestamps
+
+    def search_videos_by_person(self, person_id: int, album_id: int = None) -> List[dict]:
+        """Find all videos containing a specific person"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        query = """
+            SELECT DISTINCT v.video_id, p.file_path, v.thumbnail_path, 
+                   v.duration_seconds, COUNT(DISTINCT f.face_id) as face_count,
+                   MIN(f.timestamp_seconds) as first_appearance,
+                   MAX(f.timestamp_seconds) as last_appearance
+            FROM videos v
+            JOIN photos p ON v.photo_id = p.photo_id
+            JOIN video_frames vf ON v.video_id = vf.video_id
+            JOIN faces f ON vf.frame_id = f.video_frame_id
+            WHERE f.person_id = ?
+        """
+        params = [person_id]
+        
+        if album_id:
+            query += " AND p.album_id = ?"
+            params.append(album_id)
+            
+        query += """
+            GROUP BY v.video_id
+            ORDER BY v.creation_time DESC
+        """
+        
+        cursor.execute(query, params)
+        
+        videos = []
+        for row in cursor.fetchall():
+            videos.append({
+                'video_id': row[0],
+                'file_path': row[1],
+                'thumbnail_path': row[2],
+                'duration_seconds': row[3],
+                'face_count': row[4],
+                'first_appearance': row[5],
+                'last_appearance': row[6]
+            })
+        conn.close()
+        return videos
+
+    def update_video_processing_status(self, video_id: int, status: str, 
+                                     frames_extracted: int = None, faces_detected: int = None):
+        """Update video processing status"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        updates = ["processing_status = ?"]
+        params = [status]
+        
+        if frames_extracted is not None:
+            updates.append("frames_extracted = ?")
+            params.append(frames_extracted)
+            
+        if faces_detected is not None:
+            updates.append("total_faces_detected = ?")
+            params.append(faces_detected)
+            
+        updates.append("processed_at = CURRENT_TIMESTAMP")
+        params.append(video_id)
+        
+        query = f"UPDATE videos SET {', '.join(updates)} WHERE video_id = ?"
+        cursor.execute(query, params)
+        conn.commit()
+        conn.close()
+
+    def get_album_videos(self, album_id: int, limit: int = 50) -> List[dict]:
+        """Get all videos in an album"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT p.photo_id, p.file_path, v.video_id, v.thumbnail_path,
+                   v.duration_seconds, v.fps, v.width, v.height, v.processing_status,
+                   v.total_faces_detected, p.timestamp as uploaded_at
+            FROM photos p
+            JOIN videos v ON p.photo_id = v.photo_id
+            WHERE p.album_id = ? AND p.file_type = 'video'
+            ORDER BY p.timestamp DESC
+            LIMIT ?
+        """, (album_id, limit))
+        
+        videos = []
+        for row in cursor.fetchall():
+            videos.append({
+                'photo_id': row[0],
+                'file_path': row[1],
+                'video_id': row[2],
+                'thumbnail_path': row[3],
+                'duration_seconds': row[4],
+                'fps': row[5],
+                'width': row[6],
+                'height': row[7],
+                'processing_status': row[8],
+                'total_faces_detected': row[9],
+                'uploaded_at': row[10]
+            })
+        conn.close()
+        return videos
+
+    def get_video_info_by_id(self, video_id: int) -> Optional[dict]:
+        """Get video info by video_id"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT v.video_id, v.duration_seconds, v.fps, v.width, v.height,
+                   v.frame_count, v.file_size_bytes, v.video_format, v.video_codec,
+                   v.thumbnail_path, v.creation_time, v.processing_status,
+                   v.frames_extracted, v.total_faces_detected, p.file_path, p.album_id
+            FROM videos v
+            JOIN photos p ON v.photo_id = p.photo_id
+            WHERE v.video_id = ?
+        """, (video_id,))
+        row = cursor.fetchone()
+        conn.close()
+        
+        if not row:
+            return None
+            
+        return {
+            'video_id': row[0],
+            'duration_seconds': row[1],
+            'fps': row[2],
+            'width': row[3],
+            'height': row[4],
+            'frame_count': row[5],
+            'file_size_bytes': row[6],
+            'video_format': row[7],
+            'video_codec': row[8],
+            'thumbnail_path': row[9],
+            'creation_time': row[10],
+            'processing_status': row[11],
+            'frames_extracted': row[12],
+            'total_faces_detected': row[13],
+            'file_path': row[14],
+            'album_id': row[15]
+        }

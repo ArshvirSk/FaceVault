@@ -35,6 +35,7 @@ interface BlockedMember {
 interface Album {
   album_id: number;
   name: string;
+  folder_path?: string;
   privacy_mode: string;
   is_admin: boolean;
 }
@@ -70,6 +71,8 @@ export default function AlbumSettingsPage() {
   const [qrInviteToken, setQrInviteToken] = useState<string | null>(null);
   const [rescanStatus, setRescanStatus] = useState<string | null>(null);
   const [rescanRunning, setRescanRunning] = useState(false);
+  const [folderPath, setFolderPath] = useState<string>('');
+  const [showUpdateFolder, setShowUpdateFolder] = useState(false);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [confirm, setConfirm] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
 
@@ -113,10 +116,20 @@ export default function AlbumSettingsPage() {
     enabled: !!album,
   });
 
+  const { data: watchFoldersData } = useQuery<{ watch_folders: { watch_id: number; folder_path: string; album_id: number; last_scan: string | null }[] }>({
+    queryKey: ['watch-folders'],
+    queryFn: () => fetcher(`${API_URL}/watch-folders`),
+    enabled: !!album,
+  });
+
   const members = membersData?.members ?? [];
   const allUsers = usersData?.users ?? [];
   const invites = invitesData?.invites ?? [];
   const blockedMembers = blockedData?.blocked ?? [];
+  const currentWatchFolder = useMemo(
+    () => watchFoldersData?.watch_folders.find(w => w.album_id === parseInt(albumId)),
+    [watchFoldersData, albumId]
+  );
 
   // ── Derived / memoised ───────────────────────────────────────────────────
   const memberIds = useMemo(() => new Set(members.map(m => m.user_id)), [members]);
@@ -254,6 +267,45 @@ export default function AlbumSettingsPage() {
       router.push(`/albums/${albumId}`);
     },
     onError: (err: any) => showToast(err.response?.data?.detail || 'Failed to transfer admin', 'error'),
+  });
+
+  const enableWatchMut = useMutation({
+    mutationFn: () =>
+      axios.post(`${API_URL}/album/${albumId}/watch`, {}, { withCredentials: true }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['watch-folders'] });
+      showToast('Auto-watching enabled! New photos will be processed automatically.', 'success');
+    },
+    onError: (err: any) => {
+      const message = err.response?.data?.detail || 'Failed to enable auto-watch';
+      showToast(message, 'error');
+    },
+  });
+
+  const disableWatchMut = useMutation({
+    mutationFn: (watchId: number) =>
+      axios.delete(`${API_URL}/watch-folder/${watchId}`, { withCredentials: true }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['watch-folders'] });
+      showToast('Auto-watching disabled.', 'info');
+    },
+    onError: (err: any) => showToast(err.response?.data?.detail || 'Failed to disable auto-watch', 'error'),
+  });
+
+  const updateFolderPathMut = useMutation({
+    mutationFn: (folderPath: string) =>
+      axios.post(`${API_URL}/album/${albumId}/folder-path`, { folder_path: folderPath }, { withCredentials: true }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['album', albumId] });
+      qc.invalidateQueries({ queryKey: ['watch-folders'] }); // Also refresh watch folders
+      setShowUpdateFolder(false);
+      setFolderPath('');
+      showToast('Folder path updated successfully!', 'success');
+    },
+    onError: (err: any) => {
+      const message = err.response?.data?.detail || 'Failed to update folder path';
+      showToast(message, 'error');
+    },
   });
 
   // ── Handlers ─────────────────────────────────────────────────────────────
@@ -765,6 +817,196 @@ export default function AlbumSettingsPage() {
           <p className="mt-3 text-sm text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-900 rounded p-3 font-mono">{rescanStatus}</p>
         )}
       </div>
+
+      {/* Auto-Watch Folder Section */}
+      {album?.folder_path && album.folder_path !== 'Migrated from old database' && !album.folder_path.includes('Migrated') ? (
+        <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow border-2 border-blue-100 dark:border-blue-900">
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex-1">
+              <div className="flex items-center gap-3 mb-1">
+                <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Auto-Watch Folder</h2>
+                {currentWatchFolder && (
+                  <span className="px-2 py-1 text-xs bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 rounded-full font-medium">
+                    ● Active
+                  </span>
+                )}
+              </div>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                Automatically detect and process new photos added to the album folder in real-time.
+              </p>
+              <div className="flex items-center gap-2 mt-2">
+                <p className="text-xs text-gray-400 dark:text-gray-500 font-mono flex-1">
+                  {album.folder_path}
+                </p>
+                <button
+                  onClick={() => setShowUpdateFolder(true)}
+                  className="text-xs text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
+                  title="Edit folder path"
+                >
+                  ✏️ Edit
+                </button>
+              </div>
+              {currentWatchFolder?.last_scan && (
+                <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                  Last checked: {formatDate(currentWatchFolder.last_scan)}
+                </p>
+              )}
+            </div>
+
+            {/* Toggle Switch */}
+            <button
+              onClick={() => currentWatchFolder ? disableWatchMut.mutate(currentWatchFolder.watch_id) : enableWatchMut.mutate()}
+              disabled={enableWatchMut.isPending || disableWatchMut.isPending}
+              className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${currentWatchFolder ? 'bg-green-600' : 'bg-gray-300 dark:bg-gray-600'
+                }`}
+              role="switch"
+              aria-checked={!!currentWatchFolder}
+            >
+              <span className="sr-only">Toggle auto-watch</span>
+              {(enableWatchMut.isPending || disableWatchMut.isPending) ? (
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white shadow-lg transform transition-transform ml-1">
+                  <svg className="animate-spin h-4 w-4 text-gray-600" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                  </svg>
+                </span>
+              ) : (
+                <span
+                  className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-lg transition-transform ${currentWatchFolder ? 'translate-x-7' : 'translate-x-1'
+                    }`}
+                />
+              )}
+            </button>
+          </div>
+          {showUpdateFolder && (
+            <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-blue-800 dark:text-blue-200 mb-2">
+                    Update Folder Path
+                  </label>
+                  <input
+                    type="text"
+                    value={folderPath || album.folder_path}
+                    onChange={(e) => setFolderPath(e.target.value)}
+                    placeholder="C:\Photos\YourAlbum or /home/user/photos/album"
+                    className="w-full px-3 py-2 border border-blue-300 dark:border-blue-600 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-white"
+                  />
+                  <div className="mt-2 p-3 bg-yellow-50 dark:bg-yellow-900/20 rounded border border-yellow-200 dark:border-yellow-800">
+                    <p className="text-xs text-yellow-800 dark:text-yellow-200">
+                      ⚠️ <strong>Warning:</strong> Changing the folder path will disable auto-watch if it's currently enabled. You'll need to re-enable it after saving.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => updateFolderPathMut.mutate(folderPath || album.folder_path)}
+                    disabled={updateFolderPathMut.isPending}
+                    className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium flex items-center gap-2"
+                  >
+                    {updateFolderPathMut.isPending && (
+                      <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                      </svg>
+                    )}
+                    💾 Update Path
+                  </button>
+                  <button
+                    onClick={() => { setShowUpdateFolder(false); setFolderPath(''); }}
+                    className="px-4 py-2 bg-gray-500 text-white rounded-md hover:bg-gray-600 text-sm"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {!currentWatchFolder && !showUpdateFolder && (
+            <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+              <p className="text-sm text-blue-800 dark:text-blue-200">
+                <strong>How it works:</strong> When enabled, the background worker automatically detects when you add new photos to this album's folder and processes them immediately—no manual rescan needed!
+              </p>
+            </div>
+          )}
+        </div>
+      ) : album?.folder_path && (album.folder_path === 'Migrated from old database' || album.folder_path.includes('Migrated')) ? (
+        <div className="bg-orange-50 dark:bg-orange-900/20 p-6 rounded-lg shadow border border-orange-200 dark:border-orange-800">
+          <div className="flex items-start gap-3 mb-4">
+            <svg className="w-6 h-6 text-orange-500 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.732-.833-2.5 0L4.268 16.5c-.77.833.192 2.5 1.732 2.5z" />
+            </svg>
+            <div className="flex-1">
+              <h2 className="text-xl font-semibold text-orange-800 dark:text-orange-200">Auto-Watch Needs Setup</h2>
+              <p className="text-sm text-orange-700 dark:text-orange-300 mt-2">
+                This album was migrated from an older database and doesn't have a valid folder path. To enable auto-watching, please set the folder path where your photos are stored.
+              </p>
+            </div>
+          </div>
+
+          {!showUpdateFolder ? (
+            <button
+              onClick={() => setShowUpdateFolder(true)}
+              className="px-4 py-2 bg-orange-600 text-white rounded-md hover:bg-orange-700 text-sm font-medium"
+            >
+              📁 Set Folder Path
+            </button>
+          ) : (
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-orange-800 dark:text-orange-200 mb-2">
+                  Folder Path
+                </label>
+                <input
+                  type="text"
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  placeholder="C:\Photos\YourAlbum or /home/user/photos/album"
+                  className="w-full px-3 py-2 border border-orange-300 dark:border-orange-600 rounded-md focus:ring-2 focus:ring-orange-500 focus:border-orange-500 dark:bg-gray-800 dark:text-white"
+                />
+                <p className="text-xs text-orange-600 dark:text-orange-400 mt-1">
+                  Enter the full path to the folder containing your photos for this album.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => updateFolderPathMut.mutate(folderPath)}
+                  disabled={!folderPath.trim() || updateFolderPathMut.isPending}
+                  className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium flex items-center gap-2"
+                >
+                  {updateFolderPathMut.isPending && (
+                    <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                    </svg>
+                  )}
+                  💾 Save Path
+                </button>
+                <button
+                  onClick={() => { setShowUpdateFolder(false); setFolderPath(''); }}
+                  className="px-4 py-2 bg-gray-500 text-white rounded-md hover:bg-gray-600 text-sm"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="bg-gray-50 dark:bg-gray-800 p-6 rounded-lg shadow border border-gray-200 dark:border-gray-700">
+          <div className="flex items-start gap-3">
+            <svg className="w-6 h-6 text-gray-400 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <div>
+              <h2 className="text-xl font-semibold text-gray-700 dark:text-gray-300">Auto-Watch Not Available</h2>
+              <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
+                Auto-watch only works for albums created from local folders. This album doesn't have an associated folder path.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Transfer Admin Section */}
       <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow border border-red-100 dark:border-red-900">

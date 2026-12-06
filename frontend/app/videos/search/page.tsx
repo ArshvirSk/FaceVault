@@ -242,7 +242,7 @@ export default function VideoSearchPage() {
               value={filters.query}
               onChange={(e) => updateFilter('query', e.target.value)}
               placeholder="Search videos by name, description, or content..."
-              className="block w-full pl-10 pr-3 py-3 border border-gray-300 rounded-lg leading-5 bg-white placeholder-gray-500 focus:outline-none focus:placeholder-gray-400 focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+              className="block w-full pl-10 pr-3 py-3 border border-zinc-200 rounded-2xl leading-5 bg-white placeholder-zinc-400 focus:outline-none focus:placeholder-zinc-400 focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
             />
           </div>
 
@@ -261,8 +261,8 @@ export default function VideoSearchPage() {
                     updateURL({ query: filters.query, ...filter.filters })
                   }}
                   className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${isActive
-                      ? 'bg-blue-100 text-blue-800 ring-2 ring-blue-500'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                      ? 'bg-zinc-900 text-white ring-2 ring-zinc-900'
+                      : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200'
                     }`}
                 >
                   {filter.label}
@@ -287,7 +287,7 @@ export default function VideoSearchPage() {
               </svg>
               Advanced Filters
               {activeFilterCount > 0 && (
-                <span className="ml-2 px-2 py-1 bg-blue-100 text-blue-800 text-xs rounded-full">
+                <span className="ml-2 px-2 py-1 bg-zinc-900 text-white text-xs rounded-full">
                   {activeFilterCount}
                 </span>
               )}
@@ -314,7 +314,7 @@ export default function VideoSearchPage() {
                 <select
                   value={filters.personId || ''}
                   onChange={(e) => updateFilter('personId', e.target.value ? parseInt(e.target.value) : undefined)}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 >
                   <option value="">All People</option>
                   {people.map(person => (
@@ -331,7 +331,7 @@ export default function VideoSearchPage() {
                 <select
                   value={filters.albumId || ''}
                   onChange={(e) => updateFilter('albumId', e.target.value ? parseInt(e.target.value) : undefined)}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 >
                   <option value="">All Albums</option>
                   {albums.map(album => (
@@ -348,7 +348,7 @@ export default function VideoSearchPage() {
                 <select
                   value={filters.format || ''}
                   onChange={(e) => updateFilter('format', e.target.value || undefined)}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 >
                   <option value="">All Formats</option>
                   <option value="mp4">MP4</option>
@@ -367,7 +367,7 @@ export default function VideoSearchPage() {
                   value={filters.minDuration || ''}
                   onChange={(e) => updateFilter('minDuration', e.target.value ? parseInt(e.target.value) : undefined)}
                   placeholder="Seconds"
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 />
               </div>
 
@@ -378,7 +378,7 @@ export default function VideoSearchPage() {
                   value={filters.maxDuration || ''}
                   onChange={(e) => updateFilter('maxDuration', e.target.value ? parseInt(e.target.value) : undefined)}
                   placeholder="Seconds"
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 />
               </div>
 
@@ -389,7 +389,7 @@ export default function VideoSearchPage() {
                   type="date"
                   value={filters.dateFrom || ''}
                   onChange={(e) => updateFilter('dateFrom', e.target.value || undefined)}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 />
               </div>
 
@@ -399,7 +399,7 @@ export default function VideoSearchPage() {
                   type="date"
                   value={filters.dateTo || ''}
                   onChange={(e) => updateFilter('dateTo', e.target.value || undefined)}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 />
               </div>
 
@@ -412,7 +412,7 @@ export default function VideoSearchPage() {
                     const value = e.target.value
                     updateFilter('hasFaces', value === '' ? undefined : value === 'true')
                   }}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                  className="block w-full px-3 py-2 border border-zinc-200 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 >
                   <option value="">All Videos</option>
                   <option value="true">With Faces Only</option>
@@ -443,7 +443,7 @@ export default function VideoSearchPage() {
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as any)}
-                className="px-3 py-1 border border-gray-300 rounded text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="px-3 py-1 border border-zinc-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15"
               >
                 <option value="relevance">Relevance</option>
                 <option value="date">Date</option>
@@ -467,7 +467,7 @@ export default function VideoSearchPage() {
         {/* Results */}
         {videosLoading ? (
           <div className="flex justify-center items-center h-64">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-zinc-900"></div>
           </div>
         ) : videosError ? (
           <div className="text-center py-12">
@@ -484,7 +484,7 @@ export default function VideoSearchPage() {
             {activeFilterCount > 0 && (
               <button
                 onClick={clearFilters}
-                className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
+                className="px-4 py-2 bg-zinc-900 text-white rounded-xl hover:bg-zinc-800"
               >
                 Clear All Filters
               </button>

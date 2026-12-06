@@ -193,15 +193,15 @@ export default function PersonPage() {
             router.back()
           }
         }}
-        className="mb-4 flex items-center gap-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors"
+        className="mb-5 inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 hover:text-zinc-900 rounded-xl text-xs font-medium text-zinc-600 dark:text-zinc-300 shadow-xs transition-all"
       >
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
         </svg>
         Back to Album
       </button>
 
-      <div className="mb-8 flex items-center justify-between">
+      <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           {editing ? (
             <div className="flex items-center gap-2">
@@ -209,33 +209,33 @@ export default function PersonPage() {
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                className="px-3 py-1 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-800 dark:text-white"
+                className="px-3.5 py-1.5 border border-zinc-200 dark:border-zinc-700 rounded-xl bg-white dark:bg-zinc-800 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-zinc-900/15 focus:border-zinc-900"
                 placeholder="Enter name"
               />
-              <button onClick={handleRename} className="px-4 py-1 bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
-              <button onClick={() => setEditing(false)} className="px-4 py-1 bg-gray-300 dark:bg-gray-600 text-gray-700 dark:text-gray-200 rounded hover:bg-gray-400">Cancel</button>
+              <button onClick={handleRename} className="px-4 py-1.5 bg-zinc-900 text-white rounded-xl hover:bg-zinc-800 text-sm font-medium">Save</button>
+              <button onClick={() => setEditing(false)} className="px-4 py-1.5 bg-white border border-zinc-200 text-zinc-700 rounded-xl hover:bg-zinc-50 text-sm font-medium">Cancel</button>
             </div>
           ) : (
             <div className="flex items-center gap-3">
-              <h1 className="text-3xl font-bold text-gray-900 dark:text-white">
+              <h1 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
                 {personName || `Person ${personId}`}
               </h1>
               <button
                 onClick={() => { setNewName(personName); setEditing(true) }}
-                className="text-sm text-blue-600 hover:text-blue-700"
+                className="px-2.5 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors"
               >
                 Rename
               </button>
             </div>
           )}
-          <p className="text-gray-600 dark:text-gray-400 mt-1">{photos.length} photo{photos.length !== 1 ? 's' : ''}{isMultiAlbum && selectedAlbumId ? '' : isMultiAlbum ? ' across all albums' : ''}</p>
+          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">{photos.length} photo{photos.length !== 1 ? 's' : ''}{isMultiAlbum && selectedAlbumId ? '' : isMultiAlbum ? ' across all albums' : ''}</p>
         </div>
 
         <button
           onClick={downloadAllPhotos}
-          className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700"
+          className="inline-flex items-center gap-2 px-4 py-2.5 bg-zinc-900 text-white rounded-xl hover:bg-zinc-800 text-sm font-semibold shadow-sm self-start sm:self-auto transition-all"
         >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
           </svg>
           Download All
@@ -244,12 +244,12 @@ export default function PersonPage() {
 
       {/* Album tabs */}
       {isMultiAlbum && (
-        <div className="flex flex-wrap gap-2 mb-6 border-b border-gray-200 dark:border-gray-700 pb-4">
+        <div className="flex flex-wrap gap-2 mb-6 border-b border-zinc-200 dark:border-zinc-700 pb-4">
           <button
             onClick={() => { setSelectedAlbumId(null); setSelectedPhotoIndex(null) }}
             className={`px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${selectedAlbumId === null
-              ? 'bg-blue-600 text-white'
-              : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+              ? 'bg-zinc-900 text-white shadow-xs'
+              : 'bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100'
               }`}
           >
             All albums
@@ -260,8 +260,8 @@ export default function PersonPage() {
               key={a.album_id}
               onClick={() => { setSelectedAlbumId(a.album_id); setSelectedPhotoIndex(null) }}
               className={`px-4 py-1.5 rounded-full text-sm font-medium transition-colors ${selectedAlbumId === a.album_id
-                ? 'bg-blue-600 text-white'
-                : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                ? 'bg-zinc-900 text-white shadow-xs'
+                : 'bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100'
                 }`}
             >
               {a.name}
@@ -349,8 +349,8 @@ function PhotoThumbnail({ photo, index, onOpen }: { photo: Photo; index: number;
       onMouseEnter={handleMouseEnter}
       onMouseLeave={() => setHovered(false)}
     >
-      {/* Blur placeholder - always visible */}
-      <div className="absolute inset-0 bg-gradient-to-br from-gray-300 to-gray-400" />
+      {/* Solid placeholder - always visible */}
+      <div className="absolute inset-0 bg-zinc-200 dark:bg-zinc-800" />
 
       {/* Actual image */}
       {isVisible && (

@@ -109,7 +109,7 @@ export default function VideoGallery({
       case 'pending':
         return 'bg-yellow-500'
       case 'processing':
-        return 'bg-blue-500'
+        return 'bg-zinc-700'
       case 'failed':
         return 'bg-red-500'
       default:
@@ -130,7 +130,7 @@ export default function VideoGallery({
   if (isLoading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-zinc-900"></div>
       </div>
     )
   }
@@ -179,16 +179,16 @@ export default function VideoGallery({
 
         <div className="flex items-center space-x-4">
           {/* View Mode Toggle */}
-          <div className="flex border rounded-lg">
+          <div className="flex border border-zinc-200 rounded-xl overflow-hidden bg-white">
             <button
               onClick={() => setViewMode('grid')}
-              className={`px-3 py-1 ${viewMode === 'grid' ? 'bg-blue-500 text-white' : 'text-gray-600'}`}
+              className={`px-3 py-1.5 text-sm font-medium transition ${viewMode === 'grid' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-50'}`}
             >
               Grid
             </button>
             <button
               onClick={() => setViewMode('list')}
-              className={`px-3 py-1 ${viewMode === 'list' ? 'bg-blue-500 text-white' : 'text-gray-600'}`}
+              className={`px-3 py-1.5 text-sm font-medium transition ${viewMode === 'list' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:bg-zinc-50'}`}
             >
               List
             </button>
@@ -198,21 +198,21 @@ export default function VideoGallery({
 
       {/* Batch Actions */}
       {selectedVideos.size > 0 && (
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
+        <div className="bg-zinc-100 border border-zinc-200 rounded-2xl p-4 mb-6">
           <div className="flex items-center justify-between">
-            <span className="text-sm text-blue-700">
+            <span className="text-sm text-zinc-700 font-medium">
               {selectedVideos.size} video(s) selected
             </span>
             <div className="flex space-x-2">
-              <button className="px-3 py-1 bg-blue-500 text-white text-sm rounded hover:bg-blue-600">
+              <button className="px-3 py-1.5 bg-zinc-900 text-white text-sm rounded-xl hover:bg-zinc-800">
                 Reprocess
               </button>
-              <button className="px-3 py-1 bg-red-500 text-white text-sm rounded hover:bg-red-600">
+              <button className="px-3 py-1.5 bg-red-600 text-white text-sm rounded-xl hover:bg-red-700">
                 Delete
               </button>
               <button
                 onClick={() => setSelectedVideos(new Set())}
-                className="px-3 py-1 border border-gray-300 text-gray-700 text-sm rounded hover:bg-gray-50"
+                className="px-3 py-1.5 border border-zinc-300 bg-white text-zinc-700 text-sm rounded-xl hover:bg-zinc-50"
               >
                 Clear
               </button>
@@ -227,7 +227,7 @@ export default function VideoGallery({
           {filteredVideos.map((video) => (
             <div
               key={video.video_id}
-              className={`bg-white rounded-lg shadow-md overflow-hidden cursor-pointer transition-transform hover:scale-105 ${selectedVideos.has(video.video_id) ? 'ring-2 ring-blue-500' : ''
+              className={`bg-white rounded-2xl border border-zinc-200 shadow-sm overflow-hidden cursor-pointer transition-transform hover:scale-[1.02] ${selectedVideos.has(video.video_id) ? 'ring-2 ring-zinc-900' : ''
                 }`}
               onClick={() => onVideoSelect?.(video)}
             >
@@ -301,7 +301,7 @@ export default function VideoGallery({
           {filteredVideos.map((video) => (
             <div
               key={video.video_id}
-              className={`bg-white rounded-lg shadow-md p-4 cursor-pointer hover:shadow-lg transition-shadow ${selectedVideos.has(video.video_id) ? 'ring-2 ring-blue-500' : ''
+              className={`bg-white rounded-2xl border border-zinc-200 shadow-sm p-4 cursor-pointer hover:shadow-md transition-shadow ${selectedVideos.has(video.video_id) ? 'ring-2 ring-zinc-900' : ''
                 }`}
               onClick={() => onVideoSelect?.(video)}
             >
@@ -351,7 +351,7 @@ export default function VideoGallery({
                   />
                   <Link
                     href={`/video/${video.video_id}`}
-                    className="px-3 py-1 bg-blue-500 text-white text-sm rounded hover:bg-blue-600"
+                    className="px-3 py-1.5 bg-zinc-900 text-white text-sm rounded-xl hover:bg-zinc-800"
                     onClick={(e) => e.stopPropagation()}
                   >
                     View

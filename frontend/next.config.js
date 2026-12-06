@@ -6,6 +6,7 @@ const rawApiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 const parsedUrl = new URL(rawApiUrl)
 
 const nextConfig = {
+  devIndicators: false,
   images: {
     remotePatterns: [
       {

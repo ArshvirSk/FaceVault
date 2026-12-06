@@ -197,7 +197,7 @@ export default function VideoPlayer({
           >
             {/* Progress Bar */}
             <div
-              className="absolute top-0 left-0 h-full bg-blue-500 rounded"
+              className="absolute top-0 left-0 h-full bg-zinc-200 rounded"
               style={{ width: `${(currentTime / duration) * 100}%` }}
             />
 
@@ -245,7 +245,7 @@ export default function VideoPlayer({
           <div className="flex items-center space-x-4">
             <button
               onClick={togglePlay}
-              className="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded"
+              className="bg-zinc-900 hover:bg-zinc-800 px-4 py-2 rounded-lg font-medium"
             >
               {isPlaying ? 'Pause' : 'Play'}
             </button>

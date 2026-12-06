@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useParams, useRouter } from 'next/navigation'
 import axios from 'axios'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 
 const API_URL = 'http://localhost:8000'
@@ -39,12 +39,12 @@ export default function PersonPageVirtualized() {
   const GAP = 16
 
   // Group photos into rows
-  const rows = []
+  const rows: Photo[][] = []
   for (let i = 0; i < photos.length; i += COLUMNS) {
     rows.push(photos.slice(i, i + COLUMNS))
   }
 
-  const parentRef = React.useRef<HTMLDivElement>(null)
+  const parentRef = useRef<HTMLDivElement>(null)
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,

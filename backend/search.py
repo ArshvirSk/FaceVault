@@ -14,6 +14,7 @@ class FaceSearch:
             return
         
         embeddings_array = np.array(embeddings).astype('float32')
+        faiss.normalize_L2(embeddings_array)
         self.index = faiss.IndexFlatL2(self.dimension)
         self.index.add(embeddings_array)
         self.face_ids = face_ids
@@ -27,6 +28,7 @@ class FaceSearch:
             return []
         
         query = query_embedding.reshape(1, -1).astype('float32')
+        faiss.normalize_L2(query)
         distances, indices = self.index.search(query, min(k, self.index.ntotal))
         
         results = []

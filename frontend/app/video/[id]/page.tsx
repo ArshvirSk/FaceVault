@@ -114,7 +114,7 @@ export default function VideoPage() {
   if (videoLoading) {
     return (
       <div className="flex justify-center items-center h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-zinc-900"></div>
       </div>
     )
   }
@@ -126,7 +126,7 @@ export default function VideoPage() {
         <p className="text-gray-600 mb-4">The requested video could not be loaded.</p>
         <button
           onClick={() => router.back()}
-          className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
+          className="px-4 py-2 bg-zinc-900 text-white rounded-xl hover:bg-zinc-800"
         >
           Go Back
         </button>
@@ -166,7 +166,7 @@ export default function VideoPage() {
               </Link>
               <button
                 onClick={reprocessVideo}
-                className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
+                className="px-4 py-2 bg-zinc-900 text-white rounded-xl hover:bg-zinc-800"
                 disabled={videoInfo.processing_status === 'processing'}
               >
                 {videoInfo.processing_status === 'processing' ? 'Processing...' : 'Reprocess'}
@@ -256,7 +256,7 @@ export default function VideoPage() {
                 <div className="flex items-center justify-between">
                   <span className="text-sm text-gray-500">Status</span>
                   <span className={`px-2 py-1 rounded text-xs font-medium ${videoInfo.processing_status === 'completed' ? 'bg-green-100 text-green-800' :
-                      videoInfo.processing_status === 'processing' ? 'bg-blue-100 text-blue-800' :
+                      videoInfo.processing_status === 'processing' ? 'bg-zinc-100 text-zinc-800' :
                         videoInfo.processing_status === 'failed' ? 'bg-red-100 text-red-800' :
                           'bg-yellow-100 text-yellow-800'
                     }`}>
